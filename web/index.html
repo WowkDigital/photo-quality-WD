@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ranking zdjęć · NIMA i SigLIP</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Ranking zdjęć</h1>
+        <p id="summary" role="status">Wczytywanie wyników…</p>
+        <p id="folder"></p>
+      </div>
+      <div class="controls">
+        <a href="results.json" download>Pobierz JSON</a>
+      </div>
+    </header>
+    <nav class="tabs" aria-label="Widok">
+      <button type="button" aria-pressed="true" aria-controls="gallery-panel">Galeria</button>
+      <button type="button" aria-pressed="false" aria-controls="comparison">Porównanie modeli</button>
+    </nav>
+    <section id="gallery-panel" aria-label="Ocenione zdjęcia">
+      <div class="controls gallery-controls">
+        <label for="order">Sortuj</label>
+        <select id="order">
+          <option value="desc">NIMA · najwyższa ocena</option>
+          <option value="asc">NIMA · najniższa ocena</option>
+          <option value="siglip-desc">SigLIP · najwyższa ocena</option>
+          <option value="siglip-asc">SigLIP · najniższa ocena</option>
+          <option value="mean-desc">Średnia ocen · najwyższa</option>
+          <option value="mean-asc">Średnia ocen · najniższa</option>
+          <option value="rank-gap">Największa różnica w rankingu</option>
+          <option value="score-gap">Największa różnica ocen</option>
+          <option value="name">Nazwa pliku</option>
+        </select>
+      </div>
+      <div id="gallery"></div>
+    </section>
+    <section id="comparison" aria-label="Porównanie modeli" hidden>
+      <p id="comparison-empty" hidden>Brakuje zdjęć ocenionych przez oba modele.</p>
+      <div id="comparison-content" hidden>
+        <div class="panel calibration">
+          <div class="chart-heading">
+            <label for="calibration-mode">Kalibracja SigLIP względem NIMA</label>
+            <select id="calibration-mode">
+              <option value="raw">Oceny surowe</option>
+              <option value="shift">Wyrównaj średnią</option>
+              <option value="scale">Wyrównaj średnią i rozrzut</option>
+            </select>
+          </div>
+          <p id="calibration-info" role="status"></p>
+        </div>
+        <div id="metrics" class="metrics"></div>
+        <div class="charts">
+          <section class="panel">
+            <div class="chart-heading">
+              <h2>Rozkład ocen</h2>
+              <select id="hist-mode" aria-label="Modele na histogramie">
+                <option value="both">Oba modele</option>
+                <option value="nima">NIMA</option>
+                <option value="siglip">SigLIP</option>
+              </select>
+            </div>
+            <p>Liczba zdjęć w przedziałach co 0,25 pkt.</p>
+            <div class="chart-key"><span class="nima" data-series="nima">● NIMA</span><span class="siglip" data-series="siglip">● SigLIP</span></div>
+            <div class="chart"><canvas id="histogram" role="img" aria-label="Histogram ocen"></canvas></div>
+          </section>
+          <section class="panel">
+            <div class="chart-heading">
+              <h2>Zgodność zdjęcie po zdjęciu</h2>
+              <select id="scatter-mode" aria-label="Skala wykresu zgodności">
+                <option value="scores">Oceny</option>
+                <option value="ranks">Percentyle</option>
+              </select>
+            </div>
+            <p>Każdy punkt to zdjęcie. Przekątna oznacza zgodność. Kliknij punkt, by otworzyć podgląd.</p>
+            <div class="chart"><canvas id="scatter" aria-label="Wykres zgodności ocen NIMA i SigLIP"></canvas></div>
+          </section>
+          <section class="panel">
+            <h2>Różnica ocen a ich średnia</h2>
+            <p>Wykres Blanda–Altmana. Dodatnia różnica oznacza wyższą ocenę SigLIP. Linie pokazują średnią różnicę i granice zgodności.</p>
+            <p id="agreement-summary"></p>
+            <div class="chart"><canvas id="agreement" role="img" aria-label="Wykres Blanda–Altmana"></canvas></div>
+          </section>
+          <section class="panel">
+            <h2>Mediany i kwartyle</h2>
+            <p>Pudełko obejmuje środkowe 50% ocen. Kreska wewnątrz oznacza medianę, a wąsy sięgają minimum i maksimum.</p>
+            <div class="chart"><canvas id="boxplot" role="img" aria-label="Wykres pudełkowy ocen obu modeli"></canvas></div>
+          </section>
+          <section class="panel">
+            <h2>Wspólne zdjęcia w czołówce</h2>
+            <p>Dla każdego progu wykres pokazuje odsetek wspólnych zdjęć wśród wszystkich ujęć wybranych przez co najmniej jeden model.</p>
+            <p id="overlap-summary"></p>
+            <div class="chart"><canvas id="overlap" role="img" aria-label="Wspólne zdjęcia przy różnych progach rankingu"></canvas></div>
+          </section>
+          <section class="panel">
+            <h2>Rozbieżności percentyli</h2>
+            <p>Małe wartości oznaczają podobną pozycję zdjęcia w obu rankingach.</p>
+            <p id="rank-gap-summary"></p>
+            <div class="chart"><canvas id="rank-gaps" role="img" aria-label="Histogram różnic percentyli"></canvas></div>
+          </section>
+        </div>
+        <section class="panel">
+          <h2>Największe różnice w kolejności</h2>
+          <p>Percentyl pokazuje pozycję zdjęcia w rankingu modelu. Wyższy percentyl oznacza wyższą pozycję.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Zdjęcie</th><th>NIMA</th><th>SigLIP</th><th>Percentyl NIMA</th><th>Percentyl SigLIP</th><th>Różnica</th></tr></thead>
+              <tbody id="divergences"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-name">
+    <form method="dialog"><button aria-label="Zamknij podgląd">×</button></form>
+    <img id="detail-image" alt="">
+    <footer>
+      <div><span id="detail-name"></span><p id="detail-ranks"></p></div>
+      <div id="detail-score" class="scores"></div>
+    </footer>
+  </dialog>
+</body>
+</html>

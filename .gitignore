@@ -1,0 +1,5 @@
+.venv/
+.cache/
+__pycache__/
+.serve/
+PelliInstant-windows-x64-setup.exe
