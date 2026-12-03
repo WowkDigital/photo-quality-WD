@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ranking zdjęć · NIMA i SigLIP</title>
+  <title>Ranking zdjęć</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" type="module"></script>
 </head>
@@ -21,100 +21,241 @@
     </header>
     <nav class="tabs" aria-label="Widok">
       <button type="button" aria-pressed="true" aria-controls="gallery-panel">Galeria</button>
+      <button type="button" aria-pressed="false" aria-controls="photo-analysis" id="analysis-tab">Analiza zdjęć</button>
       <button type="button" aria-pressed="false" aria-controls="comparison">Porównanie modeli</button>
     </nav>
     <section id="gallery-panel" aria-label="Ocenione zdjęcia">
-      <div class="controls gallery-controls">
-        <label for="order">Sortuj</label>
-        <select id="order">
-          <option value="desc">NIMA · najwyższa ocena</option>
-          <option value="asc">NIMA · najniższa ocena</option>
-          <option value="siglip-desc">SigLIP · najwyższa ocena</option>
-          <option value="siglip-asc">SigLIP · najniższa ocena</option>
-          <option value="mean-desc">Średnia ocen · najwyższa</option>
-          <option value="mean-asc">Średnia ocen · najniższa</option>
-          <option value="rank-gap">Największa różnica w rankingu</option>
-          <option value="score-gap">Największa różnica ocen</option>
-          <option value="name">Nazwa pliku</option>
-        </select>
-      </div>
+      <form class="panel sort-panel" id="gallery-sort">
+        <div class="sort-settings">
+          <label class="sort-field" for="sort-mode">Sortuj według
+            <select id="sort-mode">
+              <option value="model">Oceny modelu</option>
+              <option value="average">Średniej z modeli</option>
+              <option value="spread">Różnicy percentyli</option>
+              <option value="name">Nazwy pliku</option>
+            </select>
+          </label>
+          <fieldset id="sort-models" class="sort-field">
+            <legend>Modele</legend>
+            <div class="choice-group" id="model-choices"></div>
+          </fieldset>
+          <fieldset class="sort-field">
+            <legend>Kierunek</legend>
+            <div class="choice-group" id="sort-direction">
+              <label class="choice"><input type="radio" name="direction" value="desc" checked><span id="sort-desc">Malejąco ↓</span></label>
+              <label class="choice"><input type="radio" name="direction" value="asc"><span id="sort-asc">Rosnąco ↑</span></label>
+            </div>
+          </fieldset>
+          <label class="sort-field" id="average-scale-field" for="average-scale" hidden>Uśredniaj
+            <select id="average-scale">
+              <option value="percentiles">Percentyle</option>
+              <option value="raw">Surowe oceny</option>
+            </select>
+          </label>
+        </div>
+        <p id="sort-info" role="status"></p>
+      </form>
       <div id="gallery"></div>
     </section>
-    <section id="comparison" aria-label="Porównanie modeli" hidden>
-      <p id="comparison-empty" hidden>Brakuje zdjęć ocenionych przez oba modele.</p>
-      <div id="comparison-content" hidden>
-        <div class="panel calibration">
-          <div class="chart-heading">
-            <label for="calibration-mode">Kalibracja SigLIP względem NIMA</label>
-            <select id="calibration-mode">
-              <option value="raw">Oceny surowe</option>
-              <option value="shift">Wyrównaj średnią</option>
-              <option value="scale">Wyrównaj średnią i rozrzut</option>
-            </select>
+    <section id="photo-analysis" aria-label="Analiza zdjęć" hidden>
+      <p id="analysis-empty" hidden>Brakuje zdjęć z podglądem.</p>
+      <div id="analysis-content" hidden>
+        <div class="panel analysis-navigation">
+          <label class="sort-field" for="analysis-photo">Zdjęcie
+            <select id="analysis-photo"></select>
+          </label>
+          <div class="choice-group" aria-label="Kolejne zdjęcia">
+            <button type="button" class="expand-button" id="analysis-prev">← Poprzednie</button>
+            <button type="button" class="expand-button" id="analysis-next">Następne →</button>
           </div>
-          <p id="calibration-info" role="status"></p>
+          <output id="analysis-count"></output>
         </div>
-        <div id="metrics" class="metrics"></div>
-        <div class="charts">
-          <section class="panel">
-            <div class="chart-heading">
-              <h2>Rozkład ocen</h2>
-              <select id="hist-mode" aria-label="Modele na histogramie">
-                <option value="both">Oba modele</option>
-                <option value="nima">NIMA</option>
-                <option value="siglip">SigLIP</option>
-              </select>
-            </div>
-            <p>Liczba zdjęć w przedziałach co 0,25 pkt.</p>
-            <div class="chart-key"><span class="nima" data-series="nima">● NIMA</span><span class="siglip" data-series="siglip">● SigLIP</span></div>
-            <div class="chart"><canvas id="histogram" role="img" aria-label="Histogram ocen"></canvas></div>
+        <div class="analysis-layout">
+          <section class="panel analysis-image-panel">
+            <h2 id="analysis-name"></h2>
+            <img id="analysis-image" alt="">
           </section>
           <section class="panel">
             <div class="chart-heading">
-              <h2>Zgodność zdjęcie po zdjęciu</h2>
-              <select id="scatter-mode" aria-label="Skala wykresu zgodności">
-                <option value="scores">Oceny</option>
-                <option value="ranks">Percentyle</option>
-              </select>
+              <h2>Pozycja zdjęcia w rozkładach ocen</h2>
+              <label class="sort-field" for="analysis-density-mode">Skala rozkładów
+                <select id="analysis-density-mode">
+                  <option value="ranks">Percentyle</option>
+                  <option value="raw">Surowe oceny</option>
+                  <option value="shift">Wyrównaj średnią</option>
+                  <option value="scale" selected>Wyrównaj średnią i rozrzut</option>
+                </select>
+              </label>
             </div>
-            <p>Każdy punkt to zdjęcie. Przekątna oznacza zgodność. Kliknij punkt, by otworzyć podgląd.</p>
-            <div class="chart"><canvas id="scatter" aria-label="Wykres zgodności ocen NIMA i SigLIP"></canvas></div>
-          </section>
-          <section class="panel">
-            <h2>Różnica ocen a ich średnia</h2>
-            <p>Wykres Blanda–Altmana. Dodatnia różnica oznacza wyższą ocenę SigLIP. Linie pokazują średnią różnicę i granice zgodności.</p>
-            <p id="agreement-summary"></p>
-            <div class="chart"><canvas id="agreement" role="img" aria-label="Wykres Blanda–Altmana"></canvas></div>
-          </section>
-          <section class="panel">
-            <h2>Mediany i kwartyle</h2>
-            <p>Pudełko obejmuje środkowe 50% ocen. Kreska wewnątrz oznacza medianę, a wąsy sięgają minimum i maksimum.</p>
-            <div class="chart"><canvas id="boxplot" role="img" aria-label="Wykres pudełkowy ocen obu modeli"></canvas></div>
-          </section>
-          <section class="panel">
-            <h2>Wspólne zdjęcia w czołówce</h2>
-            <p>Dla każdego progu wykres pokazuje odsetek wspólnych zdjęć wśród wszystkich ujęć wybranych przez co najmniej jeden model.</p>
-            <p id="overlap-summary"></p>
-            <div class="chart"><canvas id="overlap" role="img" aria-label="Wspólne zdjęcia przy różnych progach rankingu"></canvas></div>
-          </section>
-          <section class="panel">
-            <h2>Rozbieżności percentyli</h2>
-            <p>Małe wartości oznaczają podobną pozycję zdjęcia w obu rankingach.</p>
-            <p id="rank-gap-summary"></p>
-            <div class="chart"><canvas id="rank-gaps" role="img" aria-label="Histogram różnic percentyli"></canvas></div>
+            <p id="analysis-density-info"></p>
+            <div class="chart analysis-chart"><canvas id="analysis-histogram" role="img" aria-label="Rozkłady ocen bieżącego zdjęcia i zdjęcia bazowego"></canvas></div>
+            <div class="chart-key" id="analysis-histogram-legend"></div>
+            <div class="analysis-seek">
+              <label class="sort-field" for="analysis-axis">Przesuwany wskaźnik <select id="analysis-axis"></select></label>
+              <label class="sort-field" for="analysis-slider">Pozycja na osi
+                <input type="range" id="analysis-slider" step="any" aria-describedby="analysis-seek-help">
+              </label>
+              <output id="analysis-axis-value"></output>
+            </div>
+            <p id="analysis-seek-help">Przeciągnij po wykresie lub użyj suwaka, aby wybrać zdjęcie z najbliższym wynikiem na tej osi.</p>
           </section>
         </div>
         <section class="panel">
-          <h2>Największe różnice w kolejności</h2>
-          <p>Percentyl pokazuje pozycję zdjęcia w rankingu modelu. Wyższy percentyl oznacza wyższą pozycję.</p>
+          <h2>Porównanie ze zdjęciem bazowym</h2>
+          <div class="analysis-navigation">
+            <label class="sort-field" for="analysis-base">Zdjęcie bazowe
+              <select id="analysis-base"></select>
+            </label>
+            <button type="button" class="expand-button" id="analysis-pin">Ustaw bieżące jako bazę</button>
+            <button type="button" class="expand-button" id="analysis-clear" hidden>Usuń bazę</button>
+          </div>
+          <p id="analysis-base-info"></p>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Zdjęcie</th><th>NIMA</th><th>SigLIP</th><th>Percentyl NIMA</th><th>Percentyl SigLIP</th><th>Różnica</th></tr></thead>
-              <tbody id="divergences"></tbody>
+              <thead><tr><th>Oś</th><th>Bieżące</th><th>Baza</th><th>Różnica na osi</th><th>Różnica percentyli</th></tr></thead>
+              <tbody id="analysis-deltas"></tbody>
             </table>
           </div>
         </section>
       </div>
+    </section>
+    <section id="comparison" aria-label="Porównanie modeli" hidden>
+      <div class="panel comparison-controls">
+        <fieldset class="sort-field">
+          <legend>Porównywane modele</legend>
+          <div class="choice-group" id="comparison-models"></div>
+        </fieldset>
+        <label class="sort-field comparison-scale" for="calibration-mode">Skala rozkładów i wykresów 2D
+          <select id="calibration-mode">
+            <option value="ranks">Percentyle</option>
+            <option value="raw">Surowe oceny</option>
+            <option value="shift">Wyrównaj średnią</option>
+            <option value="scale" selected>Wyrównaj średnią i rozrzut</option>
+          </select>
+        </label>
+        <p id="comparison-selection-info" role="status"></p>
+      </div>
+      <div class="charts">
+        <section class="panel wide-panel" id="model-density-panel">
+          <h2>Rozkłady wybranych modeli</h2>
+          <p id="model-density-info"></p>
+          <div class="chart density-chart"><canvas id="model-density" role="img" aria-label="Nałożone rozkłady ocen wybranych modeli"></canvas></div>
+          <div class="chart-key" id="model-density-legend"></div>
+        </section>
+        <section class="panel" id="parallel-panel">
+          <h2>Profile zdjęć</h2>
+          <p id="parallel-info"></p>
+          <div class="chart"><canvas id="parallel-models" aria-label="Osie równoległe wybranych modeli"></canvas></div>
+        </section>
+        <section class="panel" id="group-overlap-panel">
+          <h2>Wspólna czołówka wybranych modeli</h2>
+          <p>Udział zdjęć wybranych przez wszystkie zaznaczone modele wśród tych wybranych przez co najmniej jeden.</p>
+          <div class="chart"><canvas id="group-overlap" role="img" aria-label="Część wspólna czołówki wybranych modeli"></canvas></div>
+        </section>
+      </div>
+      <div class="charts">
+        <section class="panel wide-panel" id="space-panel" hidden>
+          <h2>Zdjęcia w 3D</h2>
+          <div class="space-controls">
+            <label class="sort-field">Oś X <select id="space-x"></select></label>
+            <label class="sort-field">Oś Y <select id="space-y"></select></label>
+            <label class="sort-field">Oś Z <select id="space-z"></select></label>
+            <label class="sort-field">Kolor <select id="space-color"></select></label>
+            <div class="choice-group" aria-label="Widok 3D">
+              <button type="button" class="expand-button" id="space-zoom-out" aria-label="Oddal wykres">−</button>
+              <button type="button" class="expand-button" id="space-zoom-in" aria-label="Przybliż wykres">+</button>
+              <button type="button" class="expand-button" id="space-reset">Resetuj widok</button>
+            </div>
+          </div>
+          <p id="space-help">Przeciągnij, aby obrócić wykres. Użyj kółka po kliknięciu wykresu lub przycisków + i −, aby przybliżyć. Kliknij punkt, by otworzyć zdjęcie. Z klawiatury możesz obracać strzałkami.</p>
+          <p id="space-count" role="status"></p>
+          <div class="chart space-chart">
+            <canvas id="space-plot" tabindex="0" aria-label="Interaktywny wykres 3D percentyli zdjęć" aria-describedby="space-help"></canvas>
+            <div id="space-tooltip" class="space-tooltip" hidden></div>
+          </div>
+          <div id="space-color-key" class="space-color-key" hidden><span>0</span><span class="space-gradient"></span><span>100</span></div>
+        </section>
+      </div>
+      <div class="charts">
+        <section class="panel wide-panel">
+          <h2>Statystyki surowych ocen</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Model</th><th>Zdjęcia</th><th>Średnia</th><th>Odch. stand.</th><th>Min.</th><th>Q1</th><th>Mediana</th><th>Q3</th><th>Maks.</th></tr></thead>
+              <tbody id="model-statistics"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <div class="charts">
+        <section class="panel" id="all-model-panel" hidden>
+          <h2>Rozbieżności wybranych modeli</h2>
+          <p>Różnica między najwyższym a najniższym percentylem zdjęcia.</p>
+          <p id="all-model-summary"></p>
+          <div class="chart"><canvas id="all-model-spread" role="img" aria-label="Rozkład różnic percentyli wszystkich modeli"></canvas></div>
+        </section>
+        <section class="panel wide-panel" id="pair-summary-panel">
+          <h2>Zgodność rankingów</h2>
+          <p>Wybierz parę w tabeli, żeby zobaczyć wykresy. Spearman mierzy zgodność kolejności. Czołówka obejmuje zdjęcia od 80. percentyla każdej pary.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Para modeli</th><th>Zdjęcia</th><th>Spearman</th><th>Mediana różnicy percentyli</th><th>Wspólna czołówka</th></tr></thead>
+              <tbody id="pair-statistics"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <div class="panel calibration" id="pair-controls">
+        <div class="controls">
+          <label id="comparison-pair-field" class="controls">Para modeli <select id="comparison-pair"></select></label>
+        </div>
+        <p id="calibration-info" role="status"></p>
+      </div>
+      <p id="comparison-empty" hidden>Brakuje zdjęć ocenionych przez oba wybrane modele.</p>
+      <section id="comparison-content" aria-label="Wykresy wybranej pary" hidden>
+        <div class="charts">
+          <section class="panel">
+            <h2>Zgodność zdjęcie po zdjęciu</h2>
+            <p>Kliknij punkt, by otworzyć zdjęcie.</p>
+            <div class="chart"><canvas id="scatter" aria-label="Wykres zgodności"></canvas></div>
+          </section>
+          <section class="panel" id="agreement-panel">
+            <h2>Różnica a średnia</h2>
+            <p id="agreement-summary"></p>
+            <div class="chart"><canvas id="agreement" role="img" aria-label="Wykres Blanda–Altmana"></canvas></div>
+          </section>
+          <section class="panel" id="boxplot-panel">
+            <h2>Mediany i kwartyle</h2>
+            <p>Pudełko obejmuje środkowe 50% wartości. Wąsy sięgają minimum i maksimum.</p>
+            <div class="chart-key" id="pair-legend"></div>
+            <div class="chart"><canvas id="boxplot" role="img" aria-label="Wykres pudełkowy wybranej pary"></canvas></div>
+          </section>
+          <section class="panel" id="pair-histogram-panel">
+            <h2>Rozkład ocen pary</h2>
+            <div class="chart-key" id="pair-histogram-legend"></div>
+            <div class="chart"><canvas id="pair-histogram" role="img" aria-label="Rozkład ocen wybranej pary"></canvas></div>
+          </section>
+          <section class="panel">
+            <h2>Wspólne zdjęcia w czołówce</h2>
+            <p>Odsetek zdjęć wybranych przez oba modele wśród tych wybranych przez co najmniej jeden.</p>
+            <div class="chart"><canvas id="overlap" role="img" aria-label="Część wspólna czołówki wybranej pary"></canvas></div>
+          </section>
+          <section class="panel">
+            <h2>Rozbieżności percentyli</h2>
+            <p id="rank-gap-summary"></p>
+            <div class="chart"><canvas id="rank-gaps" role="img" aria-label="Rozkład różnic percentyli"></canvas></div>
+          </section>
+        </div>
+        <section class="panel">
+          <h2>Największe różnice w kolejności</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr id="divergence-head"></tr></thead>
+              <tbody id="divergences"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
     </section>
   </main>
   <dialog id="detail" aria-labelledby="detail-name">
@@ -123,7 +264,24 @@
     <footer>
       <div><span id="detail-name"></span><p id="detail-ranks"></p></div>
       <div id="detail-score" class="scores"></div>
+      <button type="button" id="detail-open-analysis">Otwórz analizę</button>
     </footer>
+    <section class="detail-distributions" aria-labelledby="detail-distributions-title">
+      <div class="chart-heading">
+        <h2 id="detail-distributions-title">Pozycja zdjęcia w rozkładach ocen</h2>
+        <label class="sort-field">Skala rozkładów
+          <select id="detail-density-mode">
+            <option value="ranks">Percentyle</option>
+            <option value="raw">Surowe oceny</option>
+            <option value="shift">Wyrównaj średnią</option>
+            <option value="scale" selected>Wyrównaj średnią i rozrzut</option>
+          </select>
+        </label>
+      </div>
+      <p id="detail-density-info"></p>
+      <div class="chart detail-chart"><canvas id="detail-histogram" role="img" aria-label="Pięć rozkładów i oznaczenia wybranego zdjęcia"></canvas></div>
+      <div class="chart-key" id="detail-histogram-legend"></div>
+    </section>
   </dialog>
 </body>
 </html>

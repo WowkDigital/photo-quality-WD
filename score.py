@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_FOLDER = Path.home() / "Pictures" / "score_test"
 MODEL = "nima-vgg16-ava"
 SIGLIP_MODEL = "aesthetic-predictor-v2-5"
+TOPIQ_MODEL = "topiq_iaa_res50"
+MUSIQ_MODEL = "musiq-spaq"
+MUSIQ_MAX_SIDE = 1280
 SIGLIP_ENCODER = ROOT / ".cache" / "siglip"
 SIGLIP_WEIGHTS = ROOT / ".cache" / "aesthetic_predictor_v2_5.pth"
 SIGLIP_WEIGHTS_SHA256 = "a6caf256b3dc434273c98dcb12f6bf17c5d4fc647d8df11f038386923dd06220"
@@ -109,6 +112,61 @@ class AestheticPredictor:
             return self.predict(ImageOps.exif_transpose(source))
 
 
+class IQAPredictor:
+    def __init__(self, model, device="cpu"):
+        import torch
+        from torchvision.transforms.functional import to_tensor
+
+        try:
+            import pyiqa
+        except ModuleNotFoundError as error:
+            raise RuntimeError("Brakuje zależności modeli TOPIQ/MUSIQ. Uruchom setup.ps1.") from error
+
+        if model == TOPIQ_MODEL:
+            filename = "cfanet_iaa_ava_res50-3cd62bb3.pth"
+            expected_hash = "3cd62bb33f9933ed7c6e3d5e79129e81c898eba78b7a2af516a0b0b974616975"
+            options = {"backbone_pretrain": False}
+        elif model == MUSIQ_MODEL:
+            filename = "musiq_spaq_ckpt-358bb6af.pth"
+            expected_hash = "358bb6af275e28ea56821d44fb55c6cb83645db11f394d3ad65b2d149965ab50"
+            options = {}
+        else:
+            raise ValueError(f"Nieobsługiwany model IQA: {model}")
+
+        weights = ROOT / ".cache" / filename
+        if not weights.is_file():
+            raise FileNotFoundError(f"Brakuje wag {filename}. Uruchom setup.ps1.")
+        with weights.open("rb") as checkpoint:
+            if hashlib.file_digest(checkpoint, "sha256").hexdigest() != expected_hash:
+                raise ValueError(f"Suma SHA-256 wag {filename} jest nieprawidłowa. Uruchom setup.ps1.")
+        torch.set_num_threads(min(4, os.cpu_count() or 1))
+        self.torch = torch
+        self.to_tensor = to_tensor
+        self.model = model
+        self.metric = pyiqa.create_metric(model, device=device, pretrained_model_path=str(weights), **options)
+
+    def predict(self, image: Image.Image) -> float:
+        image = image.convert("RGB")
+        # Bound the native-resolution patch sequence while preserving the full frame.
+        if self.model == MUSIQ_MODEL:
+            image.thumbnail((MUSIQ_MAX_SIDE, MUSIQ_MAX_SIDE), Image.Resampling.LANCZOS)
+        with self.torch.inference_mode():
+            return self.metric(self.to_tensor(image).unsqueeze(0)).item()
+
+    def score_file(self, path: str | Path) -> float:
+        with Image.open(path) as source:
+            return self.predict(ImageOps.exif_transpose(source))
+
+
+MODEL_SPECS = (
+    ("score", "nima_device", "model", MODEL, Nima),
+    ("siglip_score", "siglip_device", "comparison_model", SIGLIP_MODEL, AestheticPredictor),
+    ("topiq_score", "topiq_device", "topiq_model", TOPIQ_MODEL, partial(IQAPredictor, TOPIQ_MODEL)),
+    ("musiq_score", "musiq_device", "musiq_model", f"{MUSIQ_MODEL}-{MUSIQ_MAX_SIDE}px",
+     partial(IQAPredictor, MUSIQ_MODEL)),
+)
+
+
 def select_device(requested):
     import torch
 
@@ -138,16 +196,13 @@ def scan(folder: Path, output: Path, device="cpu"):
         saved = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
-    cached = {
-        row["id"]: row for row in saved.get("photos", []) if row["score"] is not None
-    } if saved.get("model") == MODEL and saved.get("folder") == str(folder) else {}
-    reuse_siglip = saved.get("comparison_model") == SIGLIP_MODEL
+    cached = {row["id"]: row for row in saved.get("photos", [])} if saved.get("folder") == str(folder) else {}
     results = []
-    scorer = None
-    siglip = None
+    scorers = {}
     inference_device = None
     for index, path in enumerate(images, start=1):
-        row = {"name": path.name, "id": None, "score": None, "siglip_score": None, "thumbnail": None, "preview": None}
+        row = {"name": path.name, "id": None, "thumbnail": None, "preview": None}
+        row.update({field: None for field, *_ in MODEL_SPECS})
         try:
             stat = path.stat()
             key = hashlib.sha256(f"{path}\0{stat.st_size}\0{stat.st_mtime_ns}".encode()).hexdigest()[:24]
@@ -155,14 +210,19 @@ def scan(folder: Path, output: Path, device="cpu"):
             preview = previews / f"{key}.jpg"
             thumbnail = previews / f"{key}-small.jpg"
             row.update(cached.get(key, {}))
+            row.pop("error", None)
+            for field, device_field, model_key, model_id, _ in MODEL_SPECS:
+                if saved.get(model_key) != model_id:
+                    row[field] = None
+                    row.pop(device_field, None)
             if row["score"] is not None:
                 # The original NIMA-only reports were generated on CPU.
                 row.setdefault("nima_device", "cpu")
-            if not reuse_siglip:
-                row["siglip_score"] = None
-                row.pop("siglip_device", None)
+            else:
+                row.pop("rating_distribution", None)
+            missing = [spec for spec in MODEL_SPECS if row[spec[0]] is None]
             has_previews = preview.is_file() and thumbnail.is_file()
-            if row["score"] is None or row["siglip_score"] is None or not has_previews:
+            if missing or not has_previews:
                 with Image.open(path) as source:
                     image = ImageOps.exif_transpose(source).convert("RGB")
             else:
@@ -171,20 +231,17 @@ def scan(folder: Path, output: Path, device="cpu"):
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             row["error"] = str(error)
         else:
-            if inference_device is None and (row["score"] is None or row["siglip_score"] is None):
+            if inference_device is None and missing:
                 inference_device = select_device(device)
-            if row["score"] is None:
-                if scorer is None:
-                    print(f"Ładowanie modelu {MODEL} ({inference_device})…", flush=True)
-                    scorer = Nima(inference_device)
-                row.update(scorer.predict(image), nima_device=inference_device)
-            if row["siglip_score"] is None:
-                if siglip is None:
-                    print(f"Ładowanie modelu {SIGLIP_MODEL} ({inference_device})…", flush=True)
-                    siglip = AestheticPredictor(inference_device)
-                row.update(siglip_score=siglip.predict(image), siglip_device=inference_device)
-            if not all(math.isfinite(row[key]) for key in ("score", "siglip_score")):
-                raise ValueError(f"Model zwrócił nieprawidłowy wynik dla {path.name}")
+            for field, device_field, _, model_id, factory in missing:
+                if field not in scorers:
+                    print(f"Ładowanie modelu {model_id} ({inference_device})…", flush=True)
+                    scorers[field] = factory(inference_device)
+                prediction = scorers[field].predict(image)
+                row.update(prediction if isinstance(prediction, dict) else {field: prediction})
+                if not math.isfinite(row[field]):
+                    raise ValueError(f"Model {model_id} zwrócił nieprawidłowy wynik dla {path.name}")
+                row[device_field] = inference_device
             if not has_previews:
                 image.thumbnail((1440, 1440))
                 image.save(preview, quality=86)
@@ -195,7 +252,8 @@ def scan(folder: Path, output: Path, device="cpu"):
         if index % 20 == 0 or index == len(images):
             print(f"Przeanalizowano {index}/{len(images)}", flush=True)
 
-    payload = {"model": MODEL, "comparison_model": SIGLIP_MODEL, "folder": str(folder), "photos": results}
+    payload = {model_key: model_id for _, _, model_key, model_id, _ in MODEL_SPECS}
+    payload.update(folder=str(folder), photos=results)
     with NamedTemporaryFile("w", dir=output, encoding="utf-8", delete=False) as handle:
         temporary = Path(handle.name)
         json.dump(payload, handle, ensure_ascii=False, indent=2)
@@ -208,7 +266,7 @@ def scan(folder: Path, output: Path, device="cpu"):
 
 def main():
     sys.stdout.reconfigure(errors="backslashreplace")
-    parser = argparse.ArgumentParser(description="Lokalny ranking zdjęć NIMA i SigLIP")
+    parser = argparse.ArgumentParser(description="Lokalny ranking zdjęć: NIMA, SigLIP, TOPIQ i MUSIQ")
     parser.add_argument("folder", nargs="?", type=Path, default=DEFAULT_FOLDER)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--scan-only", action="store_true")
@@ -221,11 +279,11 @@ def main():
     session = hashlib.sha256(str(folder).encode()).hexdigest()[:16]
     output = ROOT / ".serve" / session
     result = scan(folder, output, args.device)
-    scored = sum(photo["score"] is not None and photo["siglip_score"] is not None for photo in result["photos"])
-    print(f"Oceniono oboma modelami {scored}/{len(result['photos'])} zdjęć. Wyniki: {output / 'results.json'}", flush=True)
+    scored = sum(all(photo[field] is not None for field, *_ in MODEL_SPECS) for photo in result["photos"])
+    print(f"Oceniono czterema modelami {scored}/{len(result['photos'])} zdjęć. Wyniki: {output / 'results.json'}", flush=True)
     if args.scan_only:
         return
-    for asset in ("index.html", "app.js", "comparison.js", "style.css"):
+    for asset in ("index.html", "app.js", "comparison.js", "visualizations.js", "photo-analysis.js", "style.css"):
         shutil.copyfile(ROOT / "web" / asset, output / asset)
     handler = partial(SimpleHTTPRequestHandler, directory=output)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:

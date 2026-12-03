@@ -1,8 +1,17 @@
-const colors = { nima: "#e8c794", siglip: "#8fcbcc" };
-const format = (value, digits = 2) => !Number.isFinite(value) ? "—" : value.toLocaleString("pl-PL", { maximumFractionDigits: digits });
-const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+export const models = [
+  { key: "nima", label: "NIMA", field: "score", color: "#e8c794", bin: 0.25 },
+  { key: "siglip", label: "SigLIP", field: "siglip_score", color: "#8fcbcc", bin: 0.25 },
+  { key: "topiq", label: "TOPIQ-IAA", field: "topiq_score", color: "#c5a5e8", bin: 0.25 },
+  { key: "musiq", label: "MUSIQ-SPAQ", field: "musiq_score", color: "#a9cf91", bin: 5 },
+];
 
-function ranks(photos, key) {
+const find = id => document.getElementById(id);
+export const format = (value, digits = 2) => Number.isFinite(value)
+  ? value.toLocaleString("pl-PL", { maximumFractionDigits: digits }) : "—";
+export const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+export const deviation = (values, average) => Math.sqrt(mean(values.map(value => (value - average) ** 2)));
+
+export function ranks(photos, key) {
   const sorted = [...photos].sort((a, b) => a[key] - b[key]);
   const result = new Map();
   for (let first = 0; first < sorted.length;) {
@@ -13,6 +22,16 @@ function ranks(photos, key) {
     first = end;
   }
   return result;
+}
+
+function quantiles(values) {
+  if (!values.length) return Array(5).fill(null);
+  const sorted = [...values].sort((a, b) => a - b);
+  return [0, 0.25, 0.5, 0.75, 1].map(fraction => {
+    const index = fraction * (sorted.length - 1);
+    const left = Math.floor(index);
+    return sorted[left] + (index - left) * (sorted[Math.ceil(index)] - sorted[left]);
+  });
 }
 
 function correlation(xs, ys) {
@@ -27,61 +46,59 @@ function correlation(xs, ys) {
   return xx && yy ? Math.max(-1, Math.min(1, xy / Math.sqrt(xx * yy))) : null;
 }
 
-export function compare(photos) {
-  const pairs = photos.filter(photo => Number.isFinite(photo.score) && Number.isFinite(photo.siglip_score));
-  const nimaRanks = ranks(pairs, "score"), siglipRanks = ranks(pairs, "siglip_score");
+function topOverlap(rows, top) {
+  const threshold = 100 - top;
+  const total = rows.filter(row => row.leftRank >= threshold || row.rightRank >= threshold).length;
+  const shared = rows.filter(row => row.leftRank >= threshold && row.rightRank >= threshold).length;
+  return { top, shared, total, percent: total ? 100 * shared / total : null };
+}
+
+export function pairedStats(photos, left, right) {
+  const pairs = photos.filter(photo => Number.isFinite(photo[left.field]) && Number.isFinite(photo[right.field]));
+  const leftRanks = ranks(pairs, left.field), rightRanks = ranks(pairs, right.field);
   const rows = pairs.map(photo => {
-    const nimaRank = nimaRanks.get(photo.id), siglipRank = siglipRanks.get(photo.id);
-    return {
-      photo, nimaRank, siglipRank, rankGap: Math.abs(nimaRank - siglipRank),
-      scoreGap: Math.abs(photo.score - photo.siglip_score),
-      meanScore: (photo.score + photo.siglip_score) / 2,
-    };
+    const leftRank = leftRanks.get(photo.id), rightRank = rightRanks.get(photo.id);
+    return { photo, leftRank, rightRank, gap: Math.abs(leftRank - rightRank) };
   });
-  if (!rows.length) return { rows };
-  const nimaTop = rows.filter(row => row.nimaRank >= 80);
-  const siglipTop = rows.filter(row => row.siglipRank >= 80);
   return {
-    rows,
-    nimaMean: mean(pairs.map(photo => photo.score)),
-    siglipMean: mean(pairs.map(photo => photo.siglip_score)),
-    spearman: correlation(rows.map(row => row.nimaRank), rows.map(row => row.siglipRank)),
-    meanGap: mean(rows.map(row => row.scoreGap)),
-    sharedTop: nimaTop.filter(row => row.siglipRank >= 80).length,
-    nimaTop: nimaTop.length,
-    siglipTop: siglipTop.length,
+    left, right, rows,
+    spearman: correlation(rows.map(row => row.leftRank), rows.map(row => row.rightRank)),
+    medianGap: quantiles(rows.map(row => row.gap))[2],
+    overlap: topOverlap(rows, 20),
   };
 }
 
-function quantiles(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  return [0, 0.25, 0.5, 0.75, 1].map(fraction => {
-    const index = fraction * (sorted.length - 1);
-    const left = Math.floor(index);
-    return sorted[left] + (index - left) * (sorted[Math.ceil(index)] - sorted[left]);
-  });
-}
-
-export function agreement(rows, transform) {
-  const points = rows.map(({ photo }) => {
-    const siglip = transform(photo.siglip_score);
-    return { average: (photo.score + siglip) / 2, difference: siglip - photo.score };
-  });
-  const bias = mean(points.map(point => point.difference));
-  const margin = points.length > 1
-    ? 1.96 * Math.sqrt(points.reduce((sum, point) => sum + (point.difference - bias) ** 2, 0) / (points.length - 1))
-    : null;
-  return { points, bias, margin };
-}
-
-export function topOverlap(rows, top) {
-  const selected = rows.filter(row => row.nimaRank >= 100 - top || row.siglipRank >= 100 - top);
-  const shared = selected.filter(row => row.nimaRank >= 100 - top && row.siglipRank >= 100 - top).length;
-  return { shared, total: selected.length, percent: selected.length ? 100 * shared / selected.length : null };
+function pairValues(stats, mode) {
+  const { rows, left, right } = stats;
+  if (mode === "ranks") return {
+    points: rows.map(row => ({ photo: row.photo, x: row.leftRank, y: row.rightRank })),
+    info: "Percentyle są liczone na zdjęciach ocenionych przez oba wybrane modele.",
+    sharedAxis: true,
+  };
+  if (mode === "raw") {
+    const sharedAxis = left.bin === right.bin;
+    return {
+      points: rows.map(({ photo }) => ({ photo, x: photo[left.field], y: photo[right.field] })),
+      info: sharedAxis ? "Surowe oceny obu modeli na wspólnej osi." : "Surowe oceny na oddzielnych osiach. Porównanie różnic jest dostępne w percentylach lub po wyrównaniu skali.",
+      sharedAxis,
+    };
+  }
+  const xs = rows.map(({ photo }) => photo[left.field]), ys = rows.map(({ photo }) => photo[right.field]);
+  const xMean = mean(xs), yMean = mean(ys);
+  const xSd = deviation(xs, xMean), ySd = deviation(ys, yMean);
+  const canScale = xs.some(value => value !== xs[0]) && ys.some(value => value !== ys[0]);
+  const factor = mode === "scale" && canScale ? xSd / ySd : 1;
+  const shift = xMean - factor * yMean;
+  const formula = right.label + "′ = " + format(factor, 4) + " × " + right.label + (shift < 0 ? " − " : " + ") + format(Math.abs(shift), 4);
+  return {
+    points: rows.map(({ photo }, index) => ({ photo, x: xs[index], y: factor * ys[index] + shift })),
+    info: formula + " · skala " + left.label + (mode === "scale" && !canScale ? " · zerowy rozrzut, wyrównano średnią." : "."),
+    sharedAxis: true,
+  };
 }
 
 function enableExpansion() {
-  for (const [index, panel] of document.querySelectorAll("#metrics .panel, #comparison-content section.panel").entries()) {
+  for (const [index, panel] of document.querySelectorAll("#comparison section.panel").entries()) {
     const title = panel.querySelector("h2");
     const heading = title.parentElement.classList.contains("chart-heading") ? title.parentElement : document.createElement("div");
     if (heading !== title.parentElement) {
@@ -110,29 +127,7 @@ function enableExpansion() {
   }
 }
 
-export function calibrate(stats, mode) {
-  const deviation = (key, average) => {
-    const values = stats.rows.map(({ photo }) => photo[key]);
-    return values.every(value => value === values[0]) ? 0
-      : Math.sqrt(mean(values.map(value => (value - average) ** 2)));
-  };
-  let factor = 1;
-  let shiftOnly = false;
-  if (mode === "scale") {
-    const target = deviation("score", stats.nimaMean);
-    const source = deviation("siglip_score", stats.siglipMean);
-    if (target > 0 && source > 0) factor = target / source;
-    else shiftOnly = true;
-  }
-  const offset = mode === "raw" ? 0 : stats.nimaMean - factor * stats.siglipMean;
-  const transform = value => factor * value + offset;
-  return {
-    factor, offset, transform, shiftOnly,
-    gap: mean(stats.rows.map(({ photo }) => Math.abs(photo.score - transform(photo.siglip_score)))),
-  };
-}
-
-function surface(canvas) {
+export function surface(canvas) {
   const { width, height } = canvas.getBoundingClientRect();
   if (width < 1 || height < 1) return null;
   const ratio = window.devicePixelRatio || 1;
@@ -144,7 +139,7 @@ function surface(canvas) {
   return { ctx, left: 44, right: width - 18, top: 16, bottom: height - 42 };
 }
 
-function axes(plot, xDomain, yDomain, xLabel, yLabel, yTickLabel = format) {
+export function axes(plot, xDomain, yDomain, xLabel, yLabel, yTickLabel = format) {
   const { ctx, left, right, top, bottom } = plot;
   const x = value => left + (value - xDomain[0]) / (xDomain[1] - xDomain[0]) * (right - left);
   const y = value => bottom - (value - yDomain[0]) / (yDomain[1] - yDomain[0]) * (bottom - top);
@@ -176,248 +171,558 @@ function axes(plot, xDomain, yDomain, xLabel, yLabel, yTickLabel = format) {
   return { x, y, line };
 }
 
-export function showComparison(stats, openPhoto) {
-  document.querySelector("#comparison-empty").hidden = stats.rows.length > 0;
-  document.querySelector("#comparison-content").hidden = stats.rows.length === 0;
-  if (!stats.rows.length) return;
+function roundedDomain(values, step) {
+  const low = Math.floor(values.reduce((min, value) => Math.min(min, value), Infinity) / step) * step;
+  const high = Math.ceil(values.reduce((max, value) => Math.max(max, value), -Infinity) / step) * step;
+  return [low, Math.max(low + step, high)];
+}
 
-  const metrics = [
-    ["Korelacja rang Spearmana", format(stats.spearman), "+1 oznacza tę samą kolejność, 0 brak zależności monotonicznej, −1 kolejność odwrotną."],
-    ["Średnie surowe oceny", `${format(stats.nimaMean)} / ${format(stats.siglipMean)}`, "NIMA / SigLIP"],
-    ["Różnica surowych ocen", `${format(stats.meanGap)} pkt`, "Średnia bezwzględna różnica dla tego samego zdjęcia."],
-    ["Wspólne zdjęcia w górnych 20%", format(stats.sharedTop, 0), `NIMA: ${stats.nimaTop} zdjęć · SigLIP: ${stats.siglipTop} zdjęć`],
+export function scoreColumns(photos, selected, mode) {
+  const rows = selected.length ? photos.filter(photo => selected.every(({ field }) => Number.isFinite(photo[field]))) : [];
+  if (mode === "ranks") return {
+    rows,
+    columns: selected.map(model => {
+      const positions = ranks(rows, model.field);
+      return { ...model, values: rows.map(({ id }) => positions.get(id)) };
+    }),
+  };
+  const raw = selected.map(({ field }) => rows.map(photo => photo[field]));
+  const averages = raw.map(mean);
+  const spreads = raw.map((values, i) => values.some(value => value !== values[0]) ? deviation(values, averages[i]) : 0);
+  const columns = selected.map((model, i) => {
+    const factor = mode === "scale" && spreads[0] > 0 && spreads[i] > 0 ? spreads[0] / spreads[i] : 1;
+    return { ...model, values: mode === "raw" ? raw[i] : raw[i].map(value => averages[0] + factor * (value - averages[i])) };
+  });
+  return { rows, columns };
+}
+
+function quantile(sorted, fraction) {
+  const position = fraction * (sorted.length - 1);
+  const low = Math.floor(position);
+  return sorted[low] + (position - low) * (sorted[Math.ceil(position)] - sorted[low]);
+}
+
+export function densityRange(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted.length ? [quantile(sorted, 0.05), quantile(sorted, 0.95)] : [null, null];
+}
+
+const densityCache = new WeakMap();
+
+function densityCurves(values, bounds, samples) {
+  const prepared = values.map(series => {
+    const sorted = [...series].sort((a, b) => a - b);
+    const spread = deviation(sorted, mean(sorted));
+    const robust = (quantile(sorted, 0.75) - quantile(sorted, 0.25)) / 1.349;
+    const scale = robust > 0 ? Math.min(robust, spread) : spread;
+    const floor = bounds ? (bounds[1] - bounds[0]) / 400 : Math.max(0.015, Math.abs(sorted[0]) * 0.002);
+    const bandwidth = Math.max(floor, 0.9 * scale * sorted.length ** -0.2);
+    return { sorted, bandwidth };
+  });
+  const domain = bounds ?? [
+    Math.min(...prepared.map(item => item.sorted[0] - 2.5 * item.bandwidth)),
+    Math.max(...prepared.map(item => item.sorted.at(-1) + 2.5 * item.bandwidth)),
   ];
-  for (const [title, value, note] of metrics) {
-    const card = document.createElement("section");
-    card.className = "panel metric";
-    const heading = document.createElement("h2"), output = document.createElement("strong"), help = document.createElement("p");
-    heading.textContent = title;
-    output.textContent = value;
-    help.textContent = note;
-    card.append(heading, output, help);
-    document.querySelector("#metrics").append(card);
+  const step = (domain[1] - domain[0]) / samples;
+  const curves = prepared.map(group => {
+    const density = value => group.sorted.reduce((sum, sample) => {
+      const distance = (value - sample) / group.bandwidth;
+      return sum + (Math.abs(distance) < 5 ? Math.exp(-0.5 * distance ** 2) : 0);
+    }, 0);
+    const curve = Array.from({ length: samples + 1 }, (_, index) => density(domain[0] + index * step));
+    const peak = Math.max(...curve);
+    return { curve: curve.map(value => peak > 0 ? 100 * value / peak : 0), density, peak, range: densityRange(group.sorted) };
+  });
+  return { domain, step, curves, values, bounds, samples };
+}
+
+export function drawDensity(canvas, groups, { label, bounds, rangeHint = false } = {}) {
+  const plot = surface(canvas);
+  const valid = groups.filter(group => group.values.length);
+  if (!plot || !valid.length) return;
+  const samples = Math.max(200, Math.min(600, Math.round(plot.right - plot.left)));
+  let state = densityCache.get(canvas);
+  if (state?.samples !== samples || state.bounds?.[0] !== bounds?.[0] || state.bounds?.[1] !== bounds?.[1]
+      || state.values.length !== valid.length || valid.some(({ values }, i) => values !== state.values[i])) {
+    state = densityCurves(valid.map(group => group.values), bounds, samples);
+    densityCache.set(canvas, state);
   }
-  enableExpansion();
-  for (const row of [...stats.rows].sort((a, b) => b.rankGap - a.rankGap).slice(0, 20)) {
-    const tr = document.createElement("tr");
-    const imageCell = tr.insertCell();
-    const button = document.createElement("button");
-    button.className = "photo-link";
-    button.textContent = row.photo.name;
-    button.addEventListener("click", () => openPhoto(row.photo));
-    imageCell.append(button);
-    for (const value of [format(row.photo.score), format(row.photo.siglip_score),
-      format(row.nimaRank, 1), format(row.siglipRank, 1), `${format(row.rankGap, 1)} p.p.`]) {
-      tr.insertCell().textContent = value;
+  const { domain, step, curves } = state;
+  const { ctx } = plot;
+  const { x, y, line } = axes(plot, domain, [0, 100], label, "Względna gęstość (%)");
+  for (const [i, group] of valid.entries()) {
+    const heights = curves[i].curve.map(y);
+    const trace = () => {
+      ctx.moveTo(plot.left, heights[0]);
+      heights.forEach((height, index) => ctx.lineTo(x(domain[0] + index * step), height));
+    };
+    ctx.beginPath();
+    trace();
+    ctx.lineTo(plot.right, plot.bottom);
+    ctx.lineTo(plot.left, plot.bottom);
+    ctx.closePath();
+    ctx.fillStyle = group.color + "30";
+    ctx.fill();
+    ctx.beginPath();
+    trace();
+    ctx.strokeStyle = group.color;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    if (rangeHint) {
+      const [low, high] = curves[i].range;
+      ctx.lineWidth = 2;
+      line(x(low), plot.bottom - i * 4, x(high), plot.bottom - i * 4, group.color);
     }
-    document.querySelector("#divergences").append(tr);
   }
-
-  const histogram = document.querySelector("#histogram"), scatter = document.querySelector("#scatter");
-  const histMode = document.querySelector("#hist-mode"), scatterMode = document.querySelector("#scatter-mode");
-  const calibrationMode = document.querySelector("#calibration-mode");
-  const calibrationInfo = document.querySelector("#calibration-info");
-  const calibrations = new Map(["raw", "shift", "scale"].map(mode => [mode, calibrate(stats, mode)]));
-  const nimaScores = stats.rows.map(row => row.photo.score);
-  const siglipScores = stats.rows.map(row => row.photo.siglip_score);
-  const scores = [...nimaScores, ...Array.from(calibrations.values()).flatMap(item => siglipScores.map(item.transform))];
-  const low = Math.floor(Math.min(...scores) * 4) / 4;
-  const high = Math.max(low + 0.25, Math.ceil(Math.max(...scores) * 4) / 4);
-  const groupCount = Math.round((high - low) * 4);
-  function bins(values) {
-    const counts = Array(groupCount).fill(0);
-    for (const value of values) counts[Math.min(groupCount - 1, Math.floor((value - low) * 4))]++;
-    return counts;
-  }
-  const nimaBins = bins(nimaScores);
-  const siglipBins = new Map(Array.from(calibrations, ([mode, item]) => [mode, bins(siglipScores.map(item.transform))]));
-  const maxCount = Math.ceil(Math.max(...nimaBins, ...Array.from(siglipBins.values()).flat()) / 4) * 4;
-  const active = () => calibrations.get(calibrationMode.value);
-  const agreementCanvas = document.querySelector("#agreement");
-  const boxCanvas = document.querySelector("#boxplot");
-  const overlapCanvas = document.querySelector("#overlap");
-  const gapsCanvas = document.querySelector("#rank-gaps");
-  const overlapCurve = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50].map(top => ({ top, ...topOverlap(stats.rows, top) }));
-  const top20 = overlapCurve.find(point => point.top === 20);
-  document.querySelector("#overlap-summary").textContent = top20.total
-    ? `Górne 20% · ${top20.shared} z ${top20.total} zdjęć (${format(top20.percent, 1)}%).`
-    : "Górne 20% · brak zdjęć powyżej progu.";
-  const gaps = stats.rows.map(row => row.rankGap);
-  document.querySelector("#rank-gap-summary").textContent =
-    `Typowa rozbieżność (mediana): ${format(quantiles(gaps)[2], 1)} p.p.`;
-  const nimaQuartiles = quantiles(nimaScores);
-  const siglipQuartiles = new Map(Array.from(calibrations, ([mode, item]) => [
-    mode, quantiles(siglipScores.map(item.transform)),
-  ]));
-  const agreements = new Map(Array.from(calibrations, ([mode, item]) => [
-    mode, agreement(stats.rows, item.transform),
-  ]));
-  const agreementExtent = Math.max(0.25, ...Array.from(agreements.values()).flatMap(item => [
-    Math.abs(item.bias) + (item.margin ?? 0), ...item.points.map(point => Math.abs(point.difference)),
-  ]));
-
-  function drawAgreement() {
-    const { points, bias, margin } = agreements.get(calibrationMode.value);
-    document.querySelector("#agreement-summary").textContent = margin === null
-      ? `Średnia różnica: ${format(bias)} pkt. Granice zgodności wymagają co najmniej dwóch zdjęć.`
-      : `Średnia różnica: ${format(bias)} pkt · granice (±1,96 SD): ${format(bias - margin)} do ${format(bias + margin)} pkt.`;
-    const plot = surface(agreementCanvas);
-    if (!plot) return;
-    const extent = Math.ceil(agreementExtent * 4) / 4;
-    const { ctx } = plot;
-    const { x, y, line } = axes(plot, [low, high], [-extent, extent], "Średnia obu ocen", "SigLIP − NIMA");
-    line(plot.left, y(bias), plot.right, y(bias), colors.nima);
-    if (margin !== null) {
-      ctx.setLineDash([5, 4]);
-      for (const limit of [bias - margin, bias + margin]) line(plot.left, y(limit), plot.right, y(limit), "#858278");
+  for (const [i, group] of valid.entries()) {
+    const { density, peak } = curves[i];
+    if (Number.isFinite(group.baseline)) {
+      const baseX = x(group.baseline);
+      ctx.setLineDash([1, 4]);
+      ctx.lineWidth = 1;
+      line(baseX, plot.top, baseX, plot.bottom, group.color + "8f");
       ctx.setLineDash([]);
+      ctx.strokeStyle = group.color;
+      ctx.strokeRect(baseX - 3, plot.bottom - 7, 6, 6);
     }
-    ctx.fillStyle = "#8fcbccbc";
-    for (const point of points) {
+    if (Number.isFinite(group.marker)) {
+      const markerX = x(group.marker);
+      const markerY = y(peak > 0 ? Math.min(100, 100 * density(group.marker) / peak) : 0);
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = group.active ? 2 : 1;
+      line(markerX, plot.top, markerX, plot.bottom, group.color + "aa");
+      ctx.setLineDash([]);
+      ctx.fillStyle = group.color;
       ctx.beginPath();
-      ctx.arc(x(point.average), y(point.difference), 3, 0, Math.PI * 2);
+      ctx.arc(markerX, markerY, group.active ? 5 : 4, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+  return pixel => domain[0] + (domain[1] - domain[0]) * Math.max(0, Math.min(1, (pixel - plot.left) / (plot.right - plot.left)));
+}
+
+function dots(plot, points, x, y, color) {
+  plot.ctx.fillStyle = color;
+  for (const point of points) {
+    plot.ctx.beginPath();
+    plot.ctx.arc(x(point.x), y(point.y), 3, 0, Math.PI * 2);
+    plot.ctx.fill();
+  }
+}
+
+function cells(row, values) {
+  for (const value of values) row.insertCell().textContent = value;
+}
+
+function modelOverview(photos) {
+  for (const model of models) {
+    const { field, label, key } = model;
+    const values = photos.map(photo => photo[field]).filter(Number.isFinite);
+    const average = mean(values);
+    const statistics = find("model-statistics").insertRow();
+    statistics.dataset.modelOverview = key;
+    cells(statistics, [label, values.length, format(average), format(deviation(values, average)), ...quantiles(values).map(value => format(value))]);
+    statistics.cells[0].className = key;
+  }
+}
+
+function renderDivergences(stats, openPhoto) {
+  const head = find("divergence-head"), body = find("divergences");
+  head.replaceChildren();
+  body.replaceChildren();
+  for (const name of ["Zdjęcie", stats.left.label, stats.right.label, "Percentyl " + stats.left.label, "Percentyl " + stats.right.label, "Różnica"]) {
+    const column = document.createElement("th");
+    column.scope = "col";
+    column.textContent = name;
+    head.append(column);
+  }
+  for (const { photo, leftRank, rightRank, gap } of [...stats.rows].sort((a, b) => b.gap - a.gap).slice(0, 20)) {
+    const row = body.insertRow(), button = document.createElement("button");
+    button.type = "button";
+    button.className = "photo-link";
+    button.textContent = photo.name;
+    button.addEventListener("click", () => openPhoto(photo));
+    row.insertCell().append(button);
+    cells(row, [
+      format(photo[stats.left.field]), format(photo[stats.right.field]), format(leftRank, 1),
+      format(rightRank, 1), format(gap, 1) + " p.p.",
+    ]);
+  }
+}
+
+function selectionAgreement(photos, selected) {
+  const complete = photos.filter(photo => selected.every(({ field }) => Number.isFinite(photo[field])));
+  const panel = find("all-model-panel");
+  panel.hidden = selected.length < 3 || !complete.length;
+  if (panel.hidden) return [];
+  const rankings = selected.map(({ field }) => ranks(complete, field));
+  const percentiles = complete.map(({ id }) => rankings.map(ranking => ranking.get(id)));
+  const spreads = percentiles.map(row => Math.max(...row) - Math.min(...row));
+  const sharedTop = percentiles.filter(row => row.every(value => value >= 80)).length;
+  find("all-model-summary").textContent = complete.length + " zdjęć · mediana różnicy " + format(quantiles(spreads)[2], 1)
+    + " p.p. · " + sharedTop + " zdjęć od 80. percentyla we wszystkich wybranych modelach.";
+  return spreads;
+}
+
+function multiModelCharts(photos, charts, openPhoto) {
+  const density = find("model-density"), parallel = find("parallel-models"), overlap = find("group-overlap");
+  let data, mode, overlapPoints, positions = [], highlighted = -1;
+
+  function drawDistributions() {
+    if (!data?.rows.length) return;
+    drawDensity(density, data.columns, {
+      label: mode === "ranks" ? "Percentyl" : "Ocena",
+      bounds: mode === "ranks" ? [0, 100] : undefined,
+      rangeHint: true,
+    });
+  }
+
+  function drawParallel() {
+    const plot = surface(parallel);
+    if (!plot || !data?.rows.length || data.columns.length < 2) return;
+    const { ctx } = plot;
+    const shared = mode === "ranks" ? [0, 100] : roundedDomain(data.columns.flatMap(column => column.values), 0.25);
+    const axes = data.columns.map((column, i) => {
+      const domain = mode === "raw" ? roundedDomain(column.values, column.bin) : shared;
+      return {
+        ...column, domain,
+        x: plot.left + i * (plot.right - plot.left) / (data.columns.length - 1),
+        y: value => plot.bottom - (value - domain[0]) / (domain[1] - domain[0]) * (plot.bottom - plot.top - 10),
+      };
+    });
+    positions = data.rows.map((_, row) => axes.map(axis => ({ x: axis.x, y: axis.y(axis.values[row]) })));
+    function profile(points, color, width) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      points.forEach(({ x, y }, i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.stroke();
+    }
+    positions.forEach(points => profile(points, "#b8b2a423", 1));
+    if (positions[highlighted]) profile(positions[highlighted], "#f2dbab", 2);
+    for (const [index, axis] of axes.entries()) {
+      const [low, high] = axis.domain;
+      profile([{ x: axis.x, y: axis.y(low) }, { x: axis.x, y: axis.y(high) }], axis.color, 1.5);
+      ctx.fillStyle = axis.color;
+      ctx.textAlign = index === 0 ? "left" : index === axes.length - 1 ? "right" : "center";
+      ctx.fillText(axis.label, axis.x, plot.bottom + 27);
+      ctx.fillText(format(high), axis.x, plot.top + 2);
+      ctx.fillText(format(low), axis.x, plot.bottom + 13);
+    }
+  }
+
+  function drawTop() {
+    const plot = surface(overlap);
+    if (!plot || !overlapPoints?.length) return;
+    const { x, y, line } = axes(plot, [0, 50], [0, 100], "Górna część rankingu (%)", "Część wspólna (%)");
+    for (let i = 1; i < overlapPoints.length; i++) {
+      const a = overlapPoints[i - 1], b = overlapPoints[i];
+      line(x(a.x), y(a.y), x(b.x), y(b.y), "#e8c794");
+    }
+    dots(plot, overlapPoints, x, y, "#e8c794");
+  }
+
+  function closest(event) {
+    const rect = parallel.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    let best = -1, distance = 7;
+    positions.forEach((points, index) => {
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i];
+        if (x < a.x || x > b.x) continue;
+        const difference = Math.abs(y - (a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x)));
+        if (difference < distance) {
+          best = index;
+          distance = difference;
+        }
+      }
+    });
+    return best;
+  }
+
+  parallel.addEventListener("pointermove", event => {
+    const next = closest(event);
+    if (next === highlighted) return;
+    highlighted = next;
+    const photo = data.rows[next];
+    parallel.title = photo ? photo.name + " · " + data.columns.map(column => column.label + " " + format(column.values[next])).join(" · ") : "";
+    parallel.style.cursor = photo ? "pointer" : "";
+    drawParallel();
+  });
+  parallel.addEventListener("pointerleave", () => {
+    highlighted = -1;
+    drawParallel();
+  });
+  parallel.addEventListener("click", event => {
+    const photo = data?.rows[closest(event)];
+    if (photo) openPhoto(photo);
+  });
+  charts.set(density, drawDistributions);
+  charts.set(parallel, drawParallel);
+  charts.set(overlap, drawTop);
+
+  return (selected, scale) => {
+    mode = scale;
+    data = scoreColumns(photos, selected, mode);
+    positions = [];
+    highlighted = -1;
+    parallel.title = "";
+    parallel.style.cursor = "";
+    find("model-density-panel").hidden = !selected.length;
+    density.parentElement.hidden = !data.rows.length;
+    find("parallel-panel").hidden = selected.length < 2 || !data.rows.length;
+    find("group-overlap-panel").hidden = selected.length < 3 || !data.rows.length;
+    const reference = mode === "shift" || mode === "scale" ? " · skala odniesienia: " + selected[0]?.label : "";
+    find("model-density-info").textContent = data.rows.length
+      ? data.rows.length + " wspólnie ocenionych zdjęć" + reference + ". Szczyt każdej krzywej to 100%. Kolorowe odcinki pokazują środkowe 90% ocen."
+      : "Brakuje zdjęć ocenionych przez wszystkie zaznaczone modele.";
+    find("parallel-info").textContent = (mode === "raw" ? "Każdy model ma własną skalę. " : "Wszystkie osie korzystają z tej samej skali. ") + "Jedna linia to jedno zdjęcie. Kliknij, aby otworzyć podgląd.";
+    const legend = find("model-density-legend");
+    legend.replaceChildren(...data.columns.filter(column => column.values.length).map(column => {
+      const label = document.createElement("span");
+      label.className = "density-range " + column.key;
+      label.textContent = "● " + column.label + " · " + densityRange(column.values).map(value => format(value)).join("–");
+      return label;
+    }));
+    const rankLists = selected.map(({ field }) => ranks(data.rows, field));
+    const rows = data.rows.map(({ id }) => rankLists.map(rankList => rankList.get(id)));
+    overlapPoints = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50].flatMap(top => {
+      const threshold = 100 - top;
+      const union = rows.filter(row => row.some(value => value >= threshold)).length;
+      const intersection = rows.filter(row => row.every(value => value >= threshold)).length;
+      return union ? [{ x: top, y: 100 * intersection / union }] : [];
+    });
+    drawDistributions();
+    drawParallel();
+    drawTop();
+  };
+}
+
+export function showComparison(photos, openPhoto, onSelection) {
+  const charts = new Map();
+  modelOverview(photos);
+  const pairSelect = find("comparison-pair"), modeSelect = find("calibration-mode");
+  const modelControls = find("comparison-models");
+  const scatter = find("scatter"), pairButtons = [];
+  const pairs = models.flatMap((left, i) => models.slice(i + 1).map(right => pairedStats(photos, left, right)));
+  const content = find("comparison-content");
+  let stats, displayPoints = [], hitTargets = [], selected = [];
+  const allModelCanvas = find("all-model-spread");
+  let selectedSpreads = [];
+  const drawSpreads = () => {
+    if (selectedSpreads.length) drawDensity(allModelCanvas, [{ values: selectedSpreads, color: models[0].color }], { bounds: [0, 100], label: "Różnica percentyli (p.p.)" });
+  };
+  charts.set(allModelCanvas, drawSpreads);
+  const multi = multiModelCharts(photos, charts, openPhoto);
+
+  const filters = models.map(({ key, label }) => {
+    const choice = document.createElement("label"), input = document.createElement("input"), caption = document.createElement("span");
+    choice.className = "choice " + key;
+    input.type = "checkbox";
+    input.value = key;
+    input.checked = true;
+    caption.textContent = label;
+    choice.append(input, caption);
+    modelControls.append(choice);
+    return input;
+  });
+
+  for (const [index, pair] of pairs.entries()) {
+    const label = pair.left.label + " / " + pair.right.label;
+    const row = find("pair-statistics").insertRow(), button = document.createElement("button");
+    button.type = "button";
+    button.className = "photo-link";
+    button.textContent = label;
+    button.setAttribute("aria-controls", content.id);
+    button.addEventListener("click", () => {
+      pairSelect.value = index;
+      updatePair();
+    });
+    row.insertCell().append(button);
+    pairButtons.push(button);
+    cells(row, [pair.rows.length, format(pair.spearman), pair.medianGap === null ? "—" : format(pair.medianGap, 1) + " p.p.",
+      pair.overlap.total ? pair.overlap.shared + " / " + pair.overlap.total + " (" + format(pair.overlap.percent, 1) + "%)" : "—"]);
+  }
+
+  function drawScatter() {
+    const plot = surface(scatter);
+    if (!plot || !displayPoints.length) return;
+    const { x, y, line } = axes(plot, xDomain, yDomain, stats.left.label, stats.right.label);
+    if (sharedAxis) {
+      plot.ctx.setLineDash([5, 4]);
+      line(x(xDomain[0]), y(yDomain[0]), x(xDomain[1]), y(yDomain[1]), "#858278");
+      plot.ctx.setLineDash([]);
+    }
+    dots(plot, displayPoints, x, y, stats.right.color + "bc");
+    hitTargets = displayPoints.map(point => ({ ...point, px: x(point.x), py: y(point.y) }));
+  }
+
+  function drawAgreement() {
+    const plot = surface(find("agreement"));
+    if (!plot || !sharedAxis) return;
+    const { x, y, line } = axes(plot, xDomain, [-agreementExtent, agreementExtent], "Średnia modeli", stats.right.label + " − " + stats.left.label);
+    line(plot.left, y(bias), plot.right, y(bias), stats.left.color);
+    if (Number.isFinite(margin)) {
+      plot.ctx.setLineDash([5, 4]);
+      for (const limit of [bias - margin, bias + margin]) line(plot.left, y(limit), plot.right, y(limit), "#858278");
+      plot.ctx.setLineDash([]);
+    }
+    dots(plot, differences, x, y, stats.right.color + "bc");
+  }
 
   function drawBoxes() {
-    const plot = surface(boxCanvas);
-    if (!plot) return;
-    const { ctx } = plot;
-    const { x, y, line } = axes(plot, [low, high], [0, 4], "Ocena", "", value => ({ 1: "NIMA", 3: "SigLIP" }[value] ?? ""));
-    const models = [
-      { color: colors.nima, quartiles: nimaQuartiles, position: 1 },
-      { color: colors.siglip, quartiles: siglipQuartiles.get(calibrationMode.value), position: 3 },
-    ];
-    for (const { color, quartiles, position } of models) {
-      const [min, lower, median, upper, max] = quartiles.map(x);
+    const plot = surface(find("boxplot"));
+    if (!plot || !sharedAxis) return;
+    const { x, y, line } = axes(plot, xDomain, [0, 4], modeSelect.value === "ranks" ? "Percentyl" : "Ocena", "", () => "");
+    for (const [values, color, position] of [[xs, stats.left.color, 3], [ys, stats.right.color, 1]]) {
+      const [min, lower, median, upper, max] = quantiles(values).map(x);
       const center = y(position);
       line(min, center, max, center, color);
       line(min, center - 7, min, center + 7, color);
       line(max, center - 7, max, center + 7, color);
-      ctx.fillStyle = color;
-      ctx.fillRect(lower, center - 12, Math.max(1, upper - lower), 24);
+      plot.ctx.fillStyle = color;
+      plot.ctx.fillRect(lower, center - 12, Math.max(1, upper - lower), 24);
       line(median, center - 12, median, center + 12, upper > lower ? "#141412" : color);
     }
   }
 
   function drawOverlap() {
-    const plot = surface(overlapCanvas);
-    if (!plot) return;
-    const { ctx } = plot;
+    const plot = surface(find("overlap"));
+    if (!plot || !stats.rows.length) return;
     const { x, y, line } = axes(plot, [0, 50], [0, 100], "Górna część rankingu (%)", "Część wspólna (%)");
-    let previous;
-    for (const point of overlapCurve) {
-      if (point.percent === null) { previous = undefined; continue; }
-      if (previous) line(x(previous.top), y(previous.percent), x(point.top), y(point.percent), colors.siglip);
-      ctx.fillStyle = colors.siglip;
-      ctx.beginPath();
-      ctx.arc(x(point.top), y(point.percent), 3, 0, Math.PI * 2);
-      ctx.fill();
-      previous = point;
+    const points = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50].map(top => topOverlap(stats.rows, top));
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      if (a.percent !== null && b.percent !== null) line(x(a.top), y(a.percent), x(b.top), y(b.percent), stats.right.color);
     }
+    dots(plot, points.filter(point => point.percent !== null).map(point => ({ x: point.top, y: point.percent })), x, y, stats.right.color);
   }
 
-  function drawRankGaps() {
-    const plot = surface(gapsCanvas);
-    if (!plot) return;
-    const counts = Array(10).fill(0);
-    for (const gap of gaps) counts[Math.min(9, Math.floor(gap / 10))]++;
-    const { ctx, bottom } = plot;
-    const { x, y } = axes(plot, [0, 100], [0, Math.ceil(Math.max(...counts) / 4) * 4], "Różnica percentyli (p.p.)", "Liczba zdjęć");
-    ctx.fillStyle = colors.nima;
-    const width = x(10) - x(0);
-    counts.forEach((count, index) => ctx.fillRect(x(index * 10) + 1, y(count), Math.max(1, width - 2), bottom - y(count)));
+  let xs, ys, xDomain, yDomain, sharedAxis, differences, bias, margin, agreementExtent;
+  const pairCharts = new Map([
+    [scatter, drawScatter],
+    [find("agreement"), drawAgreement],
+    [find("boxplot"), drawBoxes],
+    [find("overlap"), drawOverlap],
+    [find("pair-histogram"), () => {
+      drawDensity(find("pair-histogram"), [{ values: xs, color: stats.left.color }, { values: ys, color: stats.right.color }],
+        { bounds: modeSelect.value === "ranks" ? [0, 100] : undefined, label: modeSelect.value === "ranks" ? "Percentyl" : "Ocena" });
+    }],
+    [find("rank-gaps"), () => drawDensity(find("rank-gaps"), [{ values: stats.rows.map(row => row.gap), color: stats.left.color }], { bounds: [0, 100], label: "Różnica percentyli (p.p.)" })],
+  ]);
+  for (const [canvas, draw] of pairCharts) charts.set(canvas, () => {
+    if (stats?.rows.length) draw();
+  });
+
+  function updateScale() {
+    const mode = modeSelect.value;
+    const view = pairValues(stats, mode);
+    displayPoints = view.points;
+    sharedAxis = view.sharedAxis;
+    xs = displayPoints.map(point => point.x);
+    ys = displayPoints.map(point => point.y);
+    xDomain = mode === "ranks" ? [0, 100] : roundedDomain(sharedAxis ? [...xs, ...ys] : xs, stats.left.bin);
+    yDomain = sharedAxis ? xDomain : roundedDomain(ys, stats.right.bin);
+    differences = displayPoints.map(({ x, y }) => ({ x: (x + y) / 2, y: y - x }));
+    bias = mean(differences.map(point => point.y));
+    margin = differences.length > 1
+      ? 1.96 * Math.sqrt(differences.reduce((sum, point) => sum + (point.y - bias) ** 2, 0) / (differences.length - 1))
+      : null;
+    agreementExtent = differences.reduce((extent, point) => Math.max(extent, Math.abs(point.y)), Math.max(1, Math.abs(bias) + (margin ?? 0)));
+    find("calibration-info").textContent = view.info;
+    find("agreement-panel").hidden = !sharedAxis;
+    find("boxplot-panel").hidden = !sharedAxis;
+    const unit = mode === "ranks" ? " p.p." : " pkt";
+    find("agreement-summary").textContent = "Średnia różnica (" + stats.right.label + " − " + stats.left.label + ") " + format(bias) + unit
+      + (margin === null ? "." : " · granice zgodności od " + format(bias - margin) + " do " + format(bias + margin) + unit + ".");
+    hitTargets = [];
+    scatter.title = "";
+    for (const draw of pairCharts.values()) draw();
   }
 
-  function drawHistogram() {
-    const plot = surface(histogram);
-    if (!plot) return;
-    const visible = [
-      { key: "nima", counts: nimaBins },
-      { key: "siglip", counts: siglipBins.get(calibrationMode.value) },
-    ].filter(item => histMode.value === "both" || histMode.value === item.key);
-    for (const label of document.querySelectorAll("[data-series]")) {
-      label.hidden = !visible.some(item => item.key === label.dataset.series);
+  function updatePair() {
+    stats = pairSelect.value === "" ? null : pairs[Number(pairSelect.value)];
+    pairButtons.forEach((button, index) => button.setAttribute("aria-pressed", String(index) === pairSelect.value));
+    const empty = !stats?.rows.length;
+    find("comparison-empty").hidden = !stats || !empty;
+    content.hidden = empty;
+    if (empty) {
+      find("calibration-info").textContent = "";
+      hitTargets = [];
+      return;
     }
-    const { ctx, bottom } = plot;
-    const { x, y } = axes(plot, [low, high], [0, maxCount], "Ocena", "Liczba zdjęć");
-    const width = (x(high) - x(low)) / groupCount / visible.length;
-    for (const [slot, item] of visible.entries()) {
-      ctx.fillStyle = colors[item.key];
-      item.counts.forEach((count, index) => {
-        ctx.fillRect(x(low + index / 4) + slot * width + 1, y(count), Math.max(1, width - 2), bottom - y(count));
-      });
+    for (const id of ["pair-legend", "pair-histogram-legend"]) {
+      find(id).replaceChildren(...[stats.left, stats.right].map(model => {
+        const label = document.createElement("span");
+        label.textContent = "● " + model.label;
+        label.className = model.key;
+        return label;
+      }));
     }
+    find("rank-gap-summary").textContent = "Mediana różnicy: " + format(stats.medianGap, 1) + " p.p.";
+    renderDivergences(stats, openPhoto);
+    updateScale();
   }
 
-  let dots = [];
-  function drawScatter() {
-    const plot = surface(scatter);
-    if (!plot) return;
-    const inRanks = scatterMode.value === "ranks";
-    const domain = inRanks ? [0, 100] : [low, high];
-    const { ctx } = plot;
-    const adjusted = !inRanks && calibrationMode.value !== "raw";
-    const { x, y, line } = axes(plot, domain, domain, "NIMA", adjusted ? "SigLIP po korekcie" : "SigLIP");
-    ctx.setLineDash([5, 4]);
-    line(x(domain[0]), y(domain[0]), x(domain[1]), y(domain[1]), "#858278");
-    ctx.setLineDash([]);
-    dots = stats.rows.map(row => ({
-      row, x: x(inRanks ? row.nimaRank : row.photo.score),
-      y: y(inRanks ? row.siglipRank : active().transform(row.photo.siglip_score)),
-    }));
-    ctx.fillStyle = "#8fcbccbc";
-    for (const dot of dots) {
-      ctx.beginPath();
-      ctx.arc(dot.x, dot.y, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
   function closest(event) {
-    const bounds = scatter.getBoundingClientRect();
-    const x = event.clientX - bounds.left, y = event.clientY - bounds.top;
-    let distance = 9, found;
-    for (const dot of dots) {
-      const current = Math.hypot(dot.x - x, dot.y - y);
-      if (current < distance) { distance = current; found = dot; }
+    const rect = scatter.getBoundingClientRect();
+    let best, distance = 9;
+    for (const point of hitTargets) {
+      const candidate = Math.hypot(point.px - (event.clientX - rect.left), point.py - (event.clientY - rect.top));
+      if (candidate < distance) {
+        best = point;
+        distance = candidate;
+      }
     }
-    return found?.row.photo;
+    return best;
   }
+
+  function updateModels() {
+    selected = models.filter((_, index) => filters[index].checked);
+    const keys = new Set(selected.map(model => model.key));
+    const previous = pairSelect.value;
+    const available = pairs.flatMap((pair, index) => {
+      const visible = keys.has(pair.left.key) && keys.has(pair.right.key);
+      pairButtons[index].closest("tr").hidden = !visible;
+      return visible ? [new Option(pairButtons[index].textContent, index)] : [];
+    });
+    pairSelect.replaceChildren(...available);
+    const preferred = available.find(option => option.value === previous)
+      ?? available.find(option => pairs[Number(option.value)].rows.length);
+    if (preferred) pairSelect.value = preferred.value;
+    find("comparison-pair-field").hidden = available.length < 2;
+    find("pair-controls").hidden = available.length === 0;
+    find("pair-summary-panel").hidden = available.length === 0;
+    find("comparison-selection-info").textContent = selected.length < 2 ? "Zaznacz co najmniej dwa modele, aby otworzyć porównanie." : "";
+    for (const element of document.querySelectorAll("[data-model-overview]")) {
+      element.hidden = !keys.has(element.dataset.modelOverview);
+    }
+    selectedSpreads = selectionAgreement(photos, selected);
+    drawSpreads();
+    updatePair();
+    multi(selected, modeSelect.value);
+    onSelection(selected);
+  }
+
   scatter.addEventListener("pointermove", event => {
-    const photo = closest(event);
-    scatter.style.cursor = photo ? "pointer" : "";
-    const siglipLabel = calibrationMode.value === "raw" || scatterMode.value === "ranks"
-      ? "SigLIP" : "SigLIP po korekcie";
-    const siglipValue = scatterMode.value === "ranks" ? photo?.siglip_score : active().transform(photo?.siglip_score);
-    scatter.title = photo ? `${photo.name} · NIMA ${format(photo.score)} · ${siglipLabel} ${format(siglipValue)}` : "";
+    const point = closest(event);
+    scatter.style.cursor = point ? "pointer" : "";
+    scatter.title = point ? [point.photo.name, stats.left.label + " " + format(point.x), stats.right.label + " " + format(point.y)].join(" · ") : "";
   });
   scatter.addEventListener("click", event => {
-    const photo = closest(event);
-    if (photo) openPhoto(photo);
+    const point = closest(event);
+    if (point) openPhoto(point.photo);
   });
-  histMode.addEventListener("change", drawHistogram);
-  scatterMode.addEventListener("change", drawScatter);
-  function updateCalibration() {
-    const { factor, offset, gap, shiftOnly } = active();
-    const formula = `SigLIP’ = ${format(factor, 4)} × SigLIP ${offset < 0 ? "−" : "+"} ${format(Math.abs(offset), 4)}.`;
-    calibrationInfo.textContent = calibrationMode.value === "raw"
-      ? `Średnia bezwzględna różnica surowych ocen: ${format(gap)} pkt.`
-      : `${formula} Średnia bezwzględna różnica: ${format(stats.meanGap)} → ${format(gap)} pkt.`
-        + (shiftOnly ? " Jeden model ma zerowy rozrzut, więc zastosowano tylko przesunięcie." : "");
-    drawHistogram();
-    drawScatter();
-    drawAgreement();
-    drawBoxes();
-  }
-  calibrationMode.addEventListener("change", updateCalibration);
-  updateCalibration();
-  const charts = new Map([
-    [histogram, drawHistogram], [scatter, drawScatter], [agreementCanvas, drawAgreement],
-    [boxCanvas, drawBoxes], [overlapCanvas, drawOverlap], [gapsCanvas, drawRankGaps],
-  ]);
+  pairSelect.addEventListener("change", updatePair);
+  modeSelect.addEventListener("change", () => {
+    if (stats?.rows.length) updateScale();
+    multi(selected, modeSelect.value);
+  });
+  modelControls.addEventListener("change", updateModels);
+  updateModels();
+  enableExpansion();
   const resize = new ResizeObserver(entries => {
-    for (const entry of entries) charts.get(entry.target)();
+    for (const { target } of entries) charts.get(target)();
   });
   for (const canvas of charts.keys()) resize.observe(canvas);
 }
